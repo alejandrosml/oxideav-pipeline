@@ -179,6 +179,17 @@ serial and pipelined, `transcode_simple*`, `Pipeline` routes).
 The pre-roll to the first picture still runs for decoders that answer
 `None` until they have decoded something.
 
+## Pictures in native buffers
+
+A sink that draws from a hardware decoder's own buffers names the kinds
+it imports in `JobSink::accepted_surfaces` (default: none). A track that
+goes straight from its decoder to that sink then asks the decoder for
+them, and `write_frame` may receive `Frame::Surface` as well as
+`Frame::Video`. Every other track, and every other sink, gets ordinary
+frames whatever the decoder returns: a surface nobody asked for is
+copied out where decoded frames enter the track. Pinned by
+`tests/surface_frames.rs`.
+
 ## Codec thread budgets
 
 `oxideav-core` codecs run serial until they are handed an

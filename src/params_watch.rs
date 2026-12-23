@@ -44,6 +44,11 @@
 //!
 //! Filling a field the plan did not know (`None` → `Some`) travels the
 //! same way but never fails.
+//!
+//! `follow` is also where a picture in a native buffer
+//! ([`Frame::Surface`]) is let through or copied out: every decoded
+//! frame passes here before any stage, encoder or sink, so none of them
+//! meets a surface the track did not ask for.
 
 use oxideav_core::{
     CodecParameters, Decoder, Encoder, Error, Frame, MediaType, OutputParamsWatch, PixelFormat,
@@ -189,6 +194,10 @@ impl DecodedStream {
     /// (the description may still be refined up to there) an event is
     /// produced only when a planning field moved; a mid-stream change
     /// of anything the decoder describes always produces one.
+    ///
+    /// A [`Frame::Surface`] of a kind the track did not ask for goes on
+    /// as the [`Frame::Video`] it stands for. One that cannot be copied
+    /// out is lost and logged, like a picture that failed to decode.
     pub(crate) fn follow(&mut self, decoder: &dyn Decoder, frame: Frame) -> Followed {
         let is_event = frame.is_stream_params();
         let changed = if is_event {
@@ -204,7 +213,24 @@ impl DecodedStream {
         if !is_event {
             self.read = true;
         }
-        let frame = (!is_event).then_some(frame);
+        let frame = match frame {
+            _ if is_event => None,
+            Frame::Surface(s)
+                if !self
+                    .params
+                    .accepted_surfaces
+                    .contains(&s.surface.handle().kind()) =>
+            {
+                match s.to_video_frame() {
+                    Ok(v) => Some(Frame::Video(v)),
+                    Err(e) => {
+                        eprintln!("pipeline: surface dropped (pts {:?}): {e}", s.pts);
+                        None
+                    }
+                }
+            }
+            frame => Some(frame),
+        };
         if !changed {
             return Followed { event: None, frame };
         }

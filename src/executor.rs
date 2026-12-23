@@ -24,7 +24,7 @@ use oxideav_core::{
     CodecId, CodecParameters, CodecRegistry, Decoder, Demuxer, Encoder, Error, ExecutionContext,
     FilterContext, FilterRegistry, Frame, FrameSource, MediaType, Packet, PacketSource,
     PixelFormat, PortParams, PortSpec, Rational, ReadSeek, Result, RuntimeContext, SampleFormat,
-    SourceOutput, StreamFilter, StreamInfo, TimeBase,
+    SourceOutput, StreamFilter, StreamInfo, SurfaceKind, TimeBase,
 };
 use oxideav_pixfmt::{ConvertOptions, convert as pixfmt_convert};
 
@@ -145,6 +145,19 @@ pub trait JobSink {
     /// Default: lends the frame to `write_frame` and drops it.
     fn write_frame_owned(&mut self, kind: MediaType, frm: Frame) -> Result<()> {
         self.write_frame(kind, &frm)
+    }
+    /// The native picture buffers this sink draws from without a copy.
+    /// A video track that goes straight from its decoder to the sink
+    /// (no filter, conversion or encoder in between) then asks the
+    /// decoder for them, and its pictures may arrive as
+    /// [`Frame::Surface`] as well as [`Frame::Video`]; the sink handles
+    /// both, and turns a surface it fails to import into the other with
+    /// [`Frame::into_memory`]. Read once, before the decoders are built.
+    ///
+    /// Default: none. `write_frame` then never sees a surface, whatever
+    /// the decoder does.
+    fn accepted_surfaces(&self) -> &[SurfaceKind] {
+        &[]
     }
     /// Drain any remaining internal state and finalise the output.
     fn finish(&mut self) -> Result<()>;
@@ -784,6 +797,7 @@ impl<'a> Executor<'a> {
         for pl in &mut pipelines {
             pl.apply_pixel_format_auto_insert(&self.ctx.codecs, mux, &self.prefs);
         }
+        self.request_surfaces(name, &mut pipelines);
 
         // Instantiate decoders / filters / encoders for each track.
         for pl in &mut pipelines {
@@ -1296,6 +1310,7 @@ impl<'a> Executor<'a> {
         for pl in &mut pipelines {
             pl.apply_pixel_format_auto_insert(&self.ctx.codecs, mux, &self.prefs);
         }
+        self.request_surfaces(name, &mut pipelines);
         // Split the output's budget across its tracks (video keeps it,
         // audio next to video runs serial — see `crate::budget`).
         let has_video = pipelines
@@ -1330,6 +1345,22 @@ impl<'a> Executor<'a> {
             max_queue_bytes: self.max_queue_bytes,
             discard_on_failure: self.discard_failed_outputs,
         })
+    }
+
+    /// Pass the surface kinds the sink of output `name` accepts on to
+    /// the decoders whose pictures reach it untouched. Every other
+    /// track has a stage that works on samples, and asks for none.
+    /// Only an installed sink can accept any: the built-in ones are
+    /// opened later and take ordinary frames.
+    fn request_surfaces(&self, name: &str, pipelines: &mut [TrackRuntime]) {
+        let Some(sink) = self.sink_overrides.get(name) else {
+            return;
+        };
+        for pl in pipelines {
+            if matches!(pl.stages[..], [StageSpec::Decode]) {
+                pl.input_params.accepted_surfaces = sink.accepted_surfaces().to_vec();
+            }
+        }
     }
 
     /// The container `open_sink` will open a muxer for when output

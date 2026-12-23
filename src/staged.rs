@@ -1094,6 +1094,7 @@ pub(crate) fn run_pipelined_inner(
                         OutputPayload::Frame(f) => match f {
                             Frame::Audio(a) => a.pts,
                             Frame::Video(v) => v.pts,
+                            Frame::Surface(s) => s.pts,
                             _ => None,
                         },
                     };
